@@ -1,3 +1,4 @@
+
 # Fine-tuning a 12B Gemma Model for Legal Work: What Worked, What Did Not, and What It Cost Us
 
 Gemma 4 12B is one of those releases that quietly changes what a small team can do. It runs locally on a 16GB laptop, it handles text, images, and audio through a single unified backbone, and you can fine-tune the whole thing in one pass. If you have not read up on the architecture yet, the [Google developer guide](https://developers.googleblog.com/gemma-4-12b-the-developer-guide/) and this excellent [visual walkthrough](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-gemma-4-12b) are the two places to start, and the [Labellerr guide](https://www.labellerr.com/blog/gemma-4-12b-run-locally-and-fine-tune/) covers running it locally.
@@ -23,18 +24,14 @@ Let's get into it.
 Before any code, the intuition. Fine-tuning a 12B model used to mean a multi-GPU cluster and a bad weekend. Two things changed that: QLoRA, which loads the model in 4-bit and trains only a thin set of adapter weights, and Unsloth, which makes that pipeline fast and memory-friendly on a single GPU. Gemma 4 12B adds a third gift. Because its architecture is encoder-free and unified (there are no separate frozen vision or audio encoders to co-tune, as the [visual guide](https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-gemma-4-12b) explains), a single LoRA adapter naturally updates the entire token loop in one training pass.
 
 The whole pipeline looks like this:
+<img width="924" height="540" alt="01-training-pipeline" src="https://github.com/user-attachments/assets/fc5941c4-0797-4a78-959a-79592527a4b1" />
 
-```mermaid
-flowchart LR
-  base["Gemma 4 12B base (4-bit)"] --> lora["QLoRA adapters via Unsloth"]
-  lora --> sft["SFT with response-only loss masking"]
-  sft --> merge["Merge adapters to 16-bit"]
-  merge --> serve["Serve on vLLM"]
-```
 
 Let's take it step by step.
 
 ### Step 1: Load the base model in 4-bit
+<img width="924" height="540" alt="02-qlora-adapters" src="https://github.com/user-attachments/assets/7a380d13-a0b0-4a94-ac4a-a658d53ef2df" />
+
 
 QLoRA is the reason a 12B model fits on one card. You load the weights quantized to 4-bit, freeze them, and only train small low-rank adapters on top. Unsloth wraps this in a single call.
 
@@ -51,6 +48,7 @@ model, tokenizer = FastModel.from_pretrained(
 The base weights never move. That is the point. All the learning happens in the adapters we attach next.
 
 ### Step 2: Attach LoRA adapters to every projection
+<img width="924" height="540" alt="03-lora-target-modules" src="https://github.com/user-attachments/assets/9b01deae-019b-43da-b68e-260893134c67" />
 
 A LoRA adapter injects a pair of small trainable matrices next to a frozen weight matrix. The question is which matrices to attach to. We attach to all of them: the attention projections (query, key, value, output) and the feed-forward projections (gate, up, down). Skipping the feed-forward layers is a common way to save memory, but it also caps how much behavior you can actually change. We wanted maximum behavioral surface, so we adapted everything.
 
@@ -74,6 +72,8 @@ model = FastModel.get_peft_model(
 A rank of 32 with alpha 64 is a solid default for a domain-specialization run. Higher rank gives the adapter more capacity, which you want when you are teaching a genuinely new style rather than nudging one.
 
 ### Step 3: Format the data and mask the prompt
+
+<img width="924" height="540" alt="04-response-only-masking" src="https://github.com/user-attachments/assets/6c595444-56fd-49da-8606-bf4eb1ac39b0" />
 
 This is the step people get wrong, and it matters more than the hyperparameters.
 
@@ -134,6 +134,7 @@ trainer = SFTTrainer(
 ```
 
 ### Step 5: Do not let your data leak
+<img width="924" height="540" alt="05-grouped-vs-leaky-split" src="https://github.com/user-attachments/assets/2d8ca392-ad31-4598-8319-4a96c2b5dcc1" />
 
 Here is a trap that will quietly inflate every number you report. If your dataset has multiple question-answer pairs derived from the same source document, and you split train and validation randomly, then paraphrases of the same underlying text end up on both sides of the split. Your validation score then measures memorization, not generalization, and you will not find out until production.
 
@@ -191,20 +192,8 @@ The second win only appears when you pair the model with retrieval. We evaluated
 
 The gap is dramatic. These numbers are approximate and directional, but the direction is the point:
 
-```mermaid
----
-config:
-  xyChart:
-    width: 640
-    height: 300
----
-xychart-beta
-  title "Closed-book vs RAG-oracle (higher correctness, lower hallucination is better)"
-  x-axis ["Hallucination rate %", "Substantively correct %", "Judged score x20"]
-  y-axis "percent" 0 --> 100
-  bar [100, 0, 24]
-  bar [29, 33, 54]
-```
+<img width="924" height="540" alt="06-closedbook-vs-rag" src="https://github.com/user-attachments/assets/cb62082a-1967-4826-95f8-cc40a8cde1c3" />
+
 
 Going from closed-book to RAG-oracle, hallucination fell from roughly 100 percent to around 29 percent, the share of substantively correct answers rose from zero to about a third, and the average judged correctness climbed from about 1.2 to about 2.7 on a five-point scale. Same model, same questions. The only thing that changed was whether it had the relevant text in front of it.
 
@@ -234,14 +223,8 @@ First, the serving shape. Our product speaks the Anthropic Messages API, so we p
 
 The agentic loop looks like this:
 
-```mermaid
-flowchart TD
-  user["User instruction + document outline"] --> model["Model decides"]
-  model -->|"tool_use"| tool["Read tool runs"]
-  tool -->|"tool_result: real paragraph"| model
-  model -->|"grounded answer"| answer["Answer with citation"]
-  model -->|"propose_change"| edit["Structured redline"]
-```
+<img width="924" height="540" alt="07-agentic-loop" src="https://github.com/user-attachments/assets/8e8d16e3-734c-47cc-8b78-0138b2be31e1" />
+
 
 Then we benchmarked it, both for performance and for capability. Performance was the easy part: the serving stack was clean, zero failed requests across the runs, and throughput scaled roughly 9.7x as we increased concurrency. No drama there.
 
