@@ -75,7 +75,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install "torch>=2.3" torchvision torchaudio --index-url https://download.pytorch.org/whl/cu124
-pip install "transformers[chat_template]>=5.5.0" "trl>=1.0.0" "datasets>=3.0" accelerate peft bitsandbytes
+pip install -r requirements.txt
 # Serving stack (if not already installed):
 pip install vllm fastapi uvicorn httpx openai
 ```

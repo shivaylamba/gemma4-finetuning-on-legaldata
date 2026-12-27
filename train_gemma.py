@@ -95,7 +95,10 @@ class ScriptArguments:
         },
     )
     logging_steps: int = field(default=5)
-    save_steps: int = field(default=50)
+    save_steps: int = field(
+        default=50,
+        metadata={"help": "Checkpoint interval; only used when val_size=0 (otherwise saves every epoch)."},
+    )
     warmup_ratio: float = field(default=0.03)
     weight_decay: float = field(
         default=0.01,
@@ -368,12 +371,14 @@ def main():
         fp16=args.fp16,
         optim=optim,
         logging_steps=args.logging_steps,
+        # load_best_model_at_end requires checkpoints on the same schedule as evaluation.
+        save_strategy="epoch" if eval_dataset is not None else "steps",
         save_steps=args.save_steps,
         save_total_limit=2,
-        max_seq_length=args.max_seq_length,
-        # Pack multiple short examples into one context window to reduce padding waste.
-        # Safe here because messages are pre-rendered to flat 'text' strings before training.
-        packing=True,
+        max_length=args.max_seq_length,
+        # Keep packing off for this small dataset: it merges ~133 short rows into ~15 long ones,
+        # which cuts 5 epochs from ~170 optimizer steps to ~20.
+        packing=False,
         use_liger_kernel=False,   # Disabled — can cause CUDA illegal access on Gemma 4
         # After conversational prep, TRL stores tokenized strings in column "text"
         dataset_text_field="text",

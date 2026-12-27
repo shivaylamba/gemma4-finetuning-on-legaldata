@@ -12,18 +12,19 @@
 
 # --- Hugging Face stack (training) ------------------------------------------
 transformers==5.5.0
-accelerate==1.6.0
-peft==0.14.0
-trl==0.15.2
-datasets==3.5.1
-bitsandbytes==0.45.5
-safetensors==0.5.3
-huggingface_hub[cli]==0.30.2
+# transformers 5.5.0 needs huggingface_hub>=1.5.0, so upgrade these together.
+accelerate==1.13.0
+peft==0.18.1  # 0.19 needs torch>=2.7 (crashes when reloading the best checkpoint on 2.6)
+trl==1.0.0
+datasets==4.8.4
+bitsandbytes==0.49.2
+safetensors==0.7.0
+huggingface_hub==1.10.2
 
 # --- Tokeniser / model extras -----------------------------------------------
 sentencepiece==0.2.1
-protobuf==5.29.6
-einops==0.8.1
+protobuf==7.34.1
+einops==0.8.2
 
 # --- Optional: Flash Attention 2 (H100 speedup) -----------------------------
 # Uncomment the line below or run:
