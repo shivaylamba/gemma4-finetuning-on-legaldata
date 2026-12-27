@@ -84,6 +84,22 @@ For inference and merging you need at least: `torch`, `transformers`, `peft`, `v
 
 ---
 
+## Legislation text
+
+`legislation.jsonl` has the text of only 35 of its 249 Acts, because legislation.gov.uk offers the others only as scanned PDFs. `legislation_full.jsonl` adds text for 202 more, read from those PDFs with OCR. Records with `"text_source": "ocr"` contain reading mistakes and may miss a line, so check the PDF before quoting them. `ocr_quality` is a rough score from 0 to 1.
+
+To rebuild it (about 30 minutes to download and an hour to read on 4 CPU cores):
+
+```bash
+python fetch_missing_text.py download
+python fetch_missing_text.py ocr
+python fetch_missing_text.py merge
+```
+
+Contains public sector information licensed under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+
+---
+
 ## 1. Prepare training data
 
 **Convert flat legislation JSONL to chat JSONL:**
@@ -318,6 +334,8 @@ curl -s https://YOUR-SUBDOMAIN.trycloudflare.com/health
 | Path | Role |
 |------|------|
 | `legislation.jsonl` | Source legislation text |
+| `legislation_full.jsonl` | The same records, with text read from scanned PDFs where it was missing |
+| `fetch_missing_text.py` | Builds `legislation_full.jsonl` (download PDFs, OCR, merge) |
 | `convert_legislation_to_qa.py` | Build chat JSONL for SFT |
 | `legislation_qa_clean.jsonl` | Example curated training file |
 | `chat_template.jinja` | Gemma chat template for training + vLLM |

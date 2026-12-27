@@ -18,7 +18,8 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_PATH = Path(__file__).resolve().parent / "legislation.jsonl"
+# Has text for many more Acts than legislation.jsonl; see fetch_missing_text.py
+DEFAULT_PATH = Path(__file__).resolve().parent / "legislation_full.jsonl"
 
 MIN_TEXT_CHARS = 1000  # shorter records hold only a title, a URL and a date
 MAX_CHARS = 1500
