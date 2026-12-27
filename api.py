@@ -1,8 +1,8 @@
 """
-FastAPI server for the fine-tuned Gemma legal LoRA model.
+FastAPI server for legal questions answered by Gemma.
 
-Proxies requests to a vLLM OpenAI-compatible backend and exposes
-clean domain-specific endpoints for legal text analysis.
+Finds the passages of legislation that match a question (legal_search.py) and sends
+them with the question to an OpenAI-compatible backend such as vLLM or Ollama.
 
 Start with:
     uvicorn api:app --host 0.0.0.0 --port 8000
@@ -10,6 +10,7 @@ Start with:
 
 from __future__ import annotations
 
+import json
 import os
 from contextlib import asynccontextmanager
 from typing import AsyncIterator
@@ -21,6 +22,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
 
+from legal_search import DEFAULT_PATH, LegalSearch, Passage, build_prompt
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -28,6 +31,11 @@ from openai import AsyncOpenAI
 VLLM_BASE_URL = os.getenv("VLLM_BASE_URL", "http://localhost:8100/v1")
 MODEL_NAME = os.getenv("MODEL_NAME", "legal-lora")
 
+# Legislation search: how many passages to give the model (0 turns the search off), and the file to search.
+SEARCH_PASSAGES = int(os.getenv("SEARCH_PASSAGES", "3"))
+LEGISLATION_PATH = os.getenv("LEGISLATION_PATH", str(DEFAULT_PATH))
+
+# Used by /v1/legal/analyze when the search is off; with the search on, build_prompt() has the instructions.
 LEGAL_SYSTEM_PROMPT = os.getenv(
     "LEGAL_SYSTEM_PROMPT",
     "You are a legal expert AI assistant specialised in UK legislation. "
@@ -44,6 +52,7 @@ DEFAULT_TEMPERATURE = float(os.getenv("DEFAULT_TEMPERATURE", "0.3"))
 USER_QUERY_PREFIX = os.getenv("USER_QUERY_PREFIX", "")
 
 # Sampling: reduce degenerate repetition of the question (OpenAI-compatible params for vLLM).
+# Not used when passages are given: a good answer repeats the Act's own words.
 FREQUENCY_PENALTY = float(os.getenv("FREQUENCY_PENALTY", "0.35"))
 PRESENCE_PENALTY = float(os.getenv("PRESENCE_PENALTY", "0.15"))
 
@@ -123,11 +132,14 @@ def _strip_echoed_query(text: str, query: str) -> str:
 # ---------------------------------------------------------------------------
 
 client: AsyncOpenAI | None = None
+legal_search: LegalSearch | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    global client
+    global client, legal_search
+    if SEARCH_PASSAGES > 0:
+        legal_search = LegalSearch(LEGISLATION_PATH)  # takes a few seconds
     client = AsyncOpenAI(
         base_url=VLLM_BASE_URL,
         api_key="unused",
@@ -138,7 +150,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Legal AI API",
-    description="Fine-tuned Gemma model served via vLLM with LoRA adapters",
+    description="Answers questions about UK legislation with Gemma, using passages found in the Acts",
     version="1.0.0",
     lifespan=lifespan,
 )
@@ -164,11 +176,24 @@ class AnalyzeRequest(BaseModel):
     system_prompt: str | None = Field(
         None, description="Override the default legal system prompt"
     )
+    use_search: bool = Field(True, description="Find passages of legislation and answer from them")
+    top_k: int | None = Field(
+        None, ge=1, le=5, description="How many passages to use (default: SEARCH_PASSAGES)"
+    )
     stream: bool = Field(False, description="Stream the response via SSE")
+
+
+class Source(BaseModel):
+    title: str
+    label: str = Field(..., description='For example "Section 5"; empty when unknown')
+    url: str
+    text: str
+    ocr: bool = Field(..., description="Read from a scanned PDF, so it may contain mistakes")
 
 
 class AnalyzeResponse(BaseModel):
     answer: str
+    sources: list[Source] = Field([], description="The passages given to the model, best match first")
     model: str
     usage: dict | None = None
 
@@ -203,7 +228,12 @@ async def health():
         async with httpx.AsyncClient(timeout=5.0) as http:
             resp = await http.get(f"{VLLM_BASE_URL}/models")
             resp.raise_for_status()
-        return {"status": "healthy", "vllm": "reachable", "model": MODEL_NAME}
+        return {
+            "status": "healthy",
+            "vllm": "reachable",
+            "model": MODEL_NAME,
+            "search": "on" if legal_search else "off",
+        }
     except Exception as exc:
         raise HTTPException(
             status_code=503,
@@ -214,10 +244,13 @@ async def health():
 @app.post("/v1/legal/analyze", response_model=AnalyzeResponse)
 async def analyze(req: AnalyzeRequest):
     """
-    Analyze a legal query using the fine-tuned model.
+    Answer a legal question from the legislation.
 
-    Wraps the query with a legal system prompt and returns a structured response.
-    Supports optional SSE streaming when `stream=true`.
+    Finds the passages that match the question, asks the model to answer from them, and
+    returns both the answer and the passages. With `use_search=false` the model answers
+    from memory instead.
+    Supports optional SSE streaming when `stream=true`; the passages then come first,
+    as one event named `sources`.
 
     Note: when `stream=true` the echo-stripping post-processing applied to
     non-streaming responses is not performed (tokens arrive one at a time).
@@ -225,17 +258,24 @@ async def analyze(req: AnalyzeRequest):
     if client is None:
         raise HTTPException(status_code=503, detail="LLM client not initialised.")
 
-    system = req.system_prompt or LEGAL_SYSTEM_PROMPT
+    searching = legal_search is not None and req.use_search
+    passages: list[Passage] = []
     prefix = USER_QUERY_PREFIX
-    user_body = f"{prefix}{req.query}" if prefix else req.query
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user_body},
-    ]
+    if searching:
+        passages = [p for _, p in legal_search.search(req.query, req.top_k or SEARCH_PASSAGES)]
+        system = req.system_prompt
+        user_body = prefix + build_prompt(req.query, passages)
+    else:
+        system = req.system_prompt or LEGAL_SYSTEM_PROMPT
+        user_body = prefix + req.query
+    messages = [{"role": "system", "content": system}] if system else []
+    messages.append({"role": "user", "content": user_body})
+    sources = [Source(title=p.title, label=p.label, url=p.url, text=p.text, ocr=p.ocr) for p in passages]
+    penalties = (0.0, 0.0) if searching else (FREQUENCY_PENALTY, PRESENCE_PENALTY)
 
     if req.stream:
         return StreamingResponse(
-            _stream_chat(messages, req.max_tokens, req.temperature),
+            _stream_chat(messages, req.max_tokens, req.temperature, penalties, sources),
             media_type="text/event-stream",
         )
 
@@ -244,8 +284,8 @@ async def analyze(req: AnalyzeRequest):
         messages=messages,
         max_tokens=req.max_tokens,
         temperature=req.temperature,
-        frequency_penalty=FREQUENCY_PENALTY,
-        presence_penalty=PRESENCE_PENALTY,
+        frequency_penalty=penalties[0],
+        presence_penalty=penalties[1],
     )
 
     choice = completion.choices[0]
@@ -255,6 +295,7 @@ async def analyze(req: AnalyzeRequest):
     answer = _strip_echoed_query(raw, req.query.strip())
     return AnalyzeResponse(
         answer=answer,
+        sources=sources,
         model=completion.model,
         usage=completion.usage.model_dump() if completion.usage else None,
     )
@@ -263,7 +304,7 @@ async def analyze(req: AnalyzeRequest):
 @app.post("/v1/legal/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest):
     """
-    Pass-through chat completions with the LoRA model pre-selected.
+    Pass-through chat completions with the model pre-selected. Does not search the legislation.
 
     Accepts an arbitrary message list (system/user/assistant turns).
     Supports optional SSE streaming when `stream=true`.
@@ -315,6 +356,8 @@ async def _stream_chat(
     messages: list[dict],
     max_tokens: int,
     temperature: float,
+    penalties: tuple[float, float] = (FREQUENCY_PENALTY, PRESENCE_PENALTY),
+    sources: list[Source] | None = None,
 ) -> AsyncIterator[str]:
     """Yield SSE-formatted chunks from the vLLM streaming response.
 
@@ -330,10 +373,13 @@ async def _stream_chat(
         messages=messages,
         max_tokens=max_tokens,
         temperature=temperature,
-        frequency_penalty=FREQUENCY_PENALTY,
-        presence_penalty=PRESENCE_PENALTY,
+        frequency_penalty=penalties[0],
+        presence_penalty=penalties[1],
         stream=True,
     )
+
+    if sources:
+        yield f"event: sources\ndata: {json.dumps([s.model_dump() for s in sources])}\n\n"
 
     async for chunk in stream:
         if chunk.choices and chunk.choices[0].delta.content:
