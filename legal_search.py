@@ -44,6 +44,7 @@ class Passage:
     label: str  # e.g. "Section 313" or "Schedule 1"; "" when unknown
     text: str
     url: str = ""
+    ocr: bool = False  # read from a scanned PDF, so it may contain mistakes
 
 
 def normalise(s: str) -> str:
@@ -137,7 +138,7 @@ def _windows(text: str) -> list[str]:
     return out
 
 
-def split_act(title: str, text: str, url: str = "") -> list[Passage]:
+def split_act(title: str, text: str, url: str = "", ocr: bool = False) -> list[Passage]:
     text = _REPEALED.sub(" ... ", text)
     # The schedules come last. Their start is the last heading for Schedule 1, or else the first schedule heading.
     heads = [(m.start(), m.group(1) or _ORDINALS.get(m.group(0).split()[0], "")) for m in _SCHEDULE.finditer(text)]
@@ -175,7 +176,7 @@ def split_act(title: str, text: str, url: str = "") -> list[Passage]:
             carry_label, carry = "", ""
     if carry:
         joined.append((carry_label, carry))
-    return [Passage(title, label, w, url) for label, t in joined for w in _windows(t)]
+    return [Passage(title, label, w, url, ocr) for label, t in joined for w in _windows(t)]
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +195,9 @@ class LegalSearch:
                 if len(r["text"]) < MIN_TEXT_CHARS:
                     self.skipped.append(r["title"])
                 else:
-                    self.passages += split_act(r["title"], r["text"], r.get("contents_url", ""))
+                    self.passages += split_act(
+                        r["title"], r["text"], r.get("contents_url", ""), r.get("text_source") == "ocr"
+                    )
 
         self._postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
         self._lengths = []
@@ -246,7 +249,7 @@ def build_prompt(question: str, passages: list[Passage]) -> str:
         "You are a UK legislation assistant. Use ONLY the Context below. "
         "If the context is insufficient, say what is missing. Do not invent citations or dates. "
         "Name the Act and section you rely on.\n\n"
-        f"Context:\n{context}\n\nQuestion:\n{question}"
+        f"Context:\n{context or '(no matching passages found)'}\n\nQuestion:\n{question}"
     )
 
 

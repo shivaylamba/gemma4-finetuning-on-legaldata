@@ -223,13 +223,36 @@ uvicorn api:app --host 0.0.0.0 --port 8000
 
 Interactive docs: `http://0.0.0.0:8000/docs`
 
+### Answers from the legislation
+
+`/v1/legal/analyze` finds the three passages that best match the question (`legal_search.py`), asks the model to answer from them, and returns the answer with its `sources`. Send `"use_search": false` to skip the search for one question, or `"top_k"` (1 to 5) to change the number of passages. The search needs no GPU.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `SEARCH_PASSAGES` | `3` | Passages per question; `0` turns the search off |
+| `LEGISLATION_PATH` | `legislation_full.jsonl` | File to search |
+
+The instruction-tuned `google/gemma-4-E2B-it` answers well from passages without any fine-tuning. To serve it with vLLM instead of the merged model:
+
+```bash
+hf download google/gemma-4-E2B-it --local-dir gemma-4-E2B-it
+MODEL_PATH="$PWD/gemma-4-E2B-it" ./run.sh
+```
+
+Without a GPU, the API can use any OpenAI-compatible server. For example, with [Ollama](https://ollama.com/library/gemma4) running (not tested with this repo; `OLLAMA_CONTEXT_LENGTH` should be at least 4096):
+
+```bash
+ollama pull gemma4:e2b
+VLLM_BASE_URL=http://localhost:11434/v1 MODEL_NAME=gemma4:e2b python api.py
+```
+
 ### FastAPI routes
 
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/health` | Checks vLLM reachability via `GET {VLLM_BASE_URL}/models` |
-| `POST` | `/v1/legal/analyze` | Single legal query; wraps default or custom system prompt |
-| `POST` | `/v1/legal/chat` | Multi-turn chat; model fixed to `MODEL_NAME` |
+| `POST` | `/v1/legal/analyze` | Answers one legal question from the legislation; returns the answer and its sources |
+| `POST` | `/v1/legal/chat` | Multi-turn chat; model fixed to `MODEL_NAME`; no search |
 
 **Health:**
 
@@ -243,7 +266,7 @@ curl -s http://127.0.0.1:8000/health
 curl -s http://127.0.0.1:8000/v1/legal/analyze \
   -H "Content-Type: application/json" \
   -d '{
-    "query": "Summarise the main obligations in the provided context.",
+    "query": "What does section 5 of the Price\u2019s Patent Candle Company Limited Act 1992 repeal?",
     "max_tokens": 512,
     "temperature": 0.3
   }'
@@ -264,7 +287,7 @@ curl -s http://127.0.0.1:8000/v1/legal/chat \
   }'
 ```
 
-Both endpoints support `"stream": true` (SSE). Optional environment variables in `api.py` include `LEGAL_SYSTEM_PROMPT`, `DEFAULT_MAX_TOKENS`, `DEFAULT_TEMPERATURE`, `FREQUENCY_PENALTY`, `PRESENCE_PENALTY`, and `USER_QUERY_PREFIX`.
+Both endpoints support `"stream": true` (SSE); `/v1/legal/analyze` then sends the passages first, as an event named `sources`. Optional environment variables in `api.py` include `LEGAL_SYSTEM_PROMPT`, `DEFAULT_MAX_TOKENS`, `DEFAULT_TEMPERATURE`, `FREQUENCY_PENALTY`, `PRESENCE_PENALTY`, and `USER_QUERY_PREFIX`.
 
 ---
 
@@ -343,7 +366,8 @@ curl -s https://YOUR-SUBDOMAIN.trycloudflare.com/health
 | `setup_and_train.sh` | VM setup + one-shot training |
 | `merge_lora.py` | Merge adapter → full weights for vLLM |
 | `serve.sh` | `vllm serve` with merged model |
-| `api.py` | FastAPI proxy + legal routes |
+| `legal_search.py` | Finds the passages that match a question |
+| `api.py` | FastAPI routes: search + model |
 | `run.sh` | vLLM + FastAPI (+ optional tunnel) |
 | `scripts/cloudflare_tunnel.sh` | Cloudflare quick tunnel helper |
 
